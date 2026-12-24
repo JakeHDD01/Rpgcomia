@@ -1,0 +1,190 @@
+<!DOCTYPE html>
+<html lang="pt-BR"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Vigília</title>
+<style>
+*{box-sizing:border-box}html,body{height:100%;margin:0}
+body{background:#0b0a0d;color:#e6e1da;font-family:Georgia,serif}
+#app{height:100%;display:flex;flex-direction:column}
+.box{margin:auto;width:92%;max-width:380px;padding:16px 0;overflow:auto}
+h1{color:#c0272d;text-align:center;letter-spacing:6px}
+input,select{width:100%;padding:11px;margin:4px 0;background:#19161d;color:#eee;border:1px solid #3a2b30;border-radius:6px;font-size:16px}
+button{background:#8e1c22;color:#fff;border:0;border-radius:6px;padding:11px 14px;font-size:15px}
+button:disabled{opacity:.4}
+.w{width:100%;margin-top:8px}
+header,nav{background:#141117;display:flex}
+header{padding:10px 14px;justify-content:space-between;font-size:14px}
+nav button{flex:1;background:none;color:#888;border-radius:0}nav button.on{color:#fff;border-bottom:2px solid #c0272d}
+.tab{flex:1;min-height:0;display:none;flex-direction:column;padding:10px}.tab.on{display:flex}
+.scroll{flex:1;overflow:auto}
+.msg{padding:9px 11px;margin:6px 0;border-radius:8px;background:#19161d;white-space:pre-wrap;line-height:1.45}
+.msg b{color:#d8a24a;display:block;font-size:13px}.ia{border-left:3px solid #c0272d}
+.row{display:flex;gap:6px}.row input{margin:0}
+.st{display:flex;justify-content:space-between;align-items:center;margin:4px 0}.st button{width:40px}
+#map{flex:1;min-height:0;text-align:center}
+.err{color:#ff7b7b;min-height:18px}
+</style></head><body><div id="app"></div>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
+<script>
+firebase.initializeApp({apiKey:"AIzaSyDCGCqJq9uwflCWMV5u8s3HQHLDo0byd2E",authDomain:"rpgdosamigos-e8602.firebaseapp.com",projectId:"rpgdosamigos-e8602",appId:"1:956740783435:web:493311cb06e587f3c3ecce"});
+const db=firebase.firestore(), now=()=>firebase.firestore.FieldValue.serverTimestamp();
+const MODEL="gemini-flash-latest";
+const A={forca:"Força",agilidade:"Agilidade",presenca:"Presença",vigor:"Vigor",intelecto:"Intelecto"};
+const CL={Investigador:"acha pistas e detalhes",Ocultista:"entende rituais e entidades",Combatente:"luta e protege o grupo",Médico:"cura e acalma os outros"};
+const NPCS=["Dona Célia, a caseira, gentil e evasiva","Tomás, fotógrafo nervoso que grava tudo","Irmã Beatriz, freira calma que conhece a família","Seu Arlindo, velho jardineiro mal-humorado"];
+const ARMAS={"Atiçador de ferro":8,"Machadinha":12,"Lampião a óleo":12,"Água benta":12,"Revólver velho":18,"Adaga ritual":20};
+const M={"O Afogado":{hp:70,fraco:"Lampião a óleo"},"A Noiva Sem Rosto":{hp:80,fraco:"Água benta"},"O Sineiro":{hp:90,fraco:"Revólver velho"},"Os Sussurrantes":{hp:60,fraco:"Atiçador de ferro"},"O Disfarçado":{hp:100,fraco:"Machadinha"},"O Anfitrião":{hp:180,fraco:"Adaga ritual"}};
+const ROOMS=["Sótão","Quartos","Torre","Biblioteca","Salão","Capela","Cozinha","Entrada","Porão"];
+const $=s=>document.querySelector(s);
+const esc=s=>String(s??"").replace(/[&<>"']/g,c=>"&#"+c.charCodeAt(0)+";");
+const alive=p=>p.vida>0&&p.san>0;
+const hora=m=>{const t=(22*60+m)%1440;return String(t/60|0).padStart(2,"0")+":"+String(t%60).padStart(2,"0")};
+let me=null,code="",R=null,LOG=[],working=false,unsub=[];
+
+function login(){
+  const pts={forca:3,agilidade:3,presenca:3,vigor:3,intelecto:3};
+  $("#app").innerHTML=`<div class="box"><h1>VIGÍLIA</h1>
+  <input id="n" placeholder="Nome" maxlength="16"><input id="p" type="password" inputmode="numeric" maxlength="4" placeholder="Senha (4 números)">
+  <button class="w" id="in">Entrar</button><hr style="border-color:#3a2b30;margin:18px 0">
+  <b>Criar conta</b> (use o nome e a senha acima)
+  <select id="cl">${Object.entries(CL).map(([k,v])=>`<option value="${k}">${k}: ${v}</option>`).join("")}</select>
+  <div id="at"></div><button class="w" id="new">Criar personagem</button><p class="err" id="e"></p></div>`;
+  const draw=()=>{const left=15-Object.values(pts).reduce((a,b)=>a+b,0);
+    $("#at").innerHTML=`<p>❤️ Vida ${stats($("#cl").value,pts).vida} • 🧠 Sanidade ${stats($("#cl").value,pts).san}</p><p>Pontos sobrando: <b>${left}</b></p>`+Object.entries(A).map(([k,v])=>`<div class="st"><span>${v}</span><span><button data-k="${k}" data-d="-1">−</button> ${pts[k]} <button data-k="${k}" data-d="1">+</button></span></div>`).join("");
+    $("#at").querySelectorAll("button").forEach(b=>b.onclick=()=>{const k=b.dataset.k,v=pts[k]+ +b.dataset.d;if(v>=1&&v<=5&&(b.dataset.d<0||left>0)){pts[k]=v;draw()}})};
+  draw();$("#cl").onchange=draw;
+  const go=async create=>{
+    const name=$("#n").value.trim(),pass=$("#p").value,e=$("#e");
+    if(!/^[\p{L}\p{N} _]{2,16}$/u.test(name)||!/^\d{4}$/.test(pass))return e.textContent="Nome de 2 a 16 letras e senha de 4 números";
+    if(create&&Object.values(pts).reduce((a,b)=>a+b,0)!==15)return e.textContent="Distribua os 15 pontos";
+    try{const ref=db.collection("horror_users").doc(name.toLowerCase()),s=await ref.get();
+      if(create){if(s.exists)return e.textContent="Esse nome já existe";me={name,pass,classe:$("#cl").value,attrs:pts};await ref.set(me)}
+      else{if(!s.exists||s.data().pass!==pass)return e.textContent="Nome ou senha errados";me=s.data()}
+      lobby();
+    }catch(x){e.textContent="Erro: "+x.message}
+  };
+  $("#in").onclick=()=>go(false);$("#new").onclick=()=>go(true);
+}
+
+const stats=(c,a)=>{const [v,m]={Investigador:[45,45],Ocultista:[35,50],Combatente:[60,35],"Médico":[45,45]}[c];return{vida:v+a.vigor*8,san:m+a.presenca*6}};
+function hero(){const{vida,san}=stats(me.classe,me.attrs);
+  return{name:me.name,classe:me.classe,attrs:me.attrs,vida,max:vida,san,sanMax:san,itens:["lanterna"]}}
+
+function lobby(){
+  $("#app").innerHTML=`<div class="box"><h1>VIGÍLIA</h1><p>${esc(me.name)} • ${esc(me.classe)}</p>
+  <button class="w" id="mk">Criar sala</button><input id="c" placeholder="Código da sala" maxlength="4"><button class="w" id="jn">Entrar na sala</button><p class="err" id="e"></p></div>`;
+  const join=async(c,create)=>{try{const ref=db.collection("salas").doc(c),k=me.name.toLowerCase();
+    await db.runTransaction(async t=>{const s=await t.get(ref);
+      if(create){if(s.exists)throw Error("Tente de novo");t.set(ref,{host:k,order:[k],players:{[k]:hero()},turn:0,pending:null,status:"lobby",min:0,armas:(()=>{const q=ROOMS.filter(n=>n!=="Entrada").sort(()=>Math.random()-.5);return Object.fromEntries(Object.keys(ARMAS).map((a,i)=>[q[i],a]))})(),mhp:{},x:btoa("v"+(Math.random()*NPCS.length|0)),chase:0,local:"Entrada",memory:"",error:""})}
+      else{if(!s.exists)throw Error("Sala não existe");const d=s.data();if(!d.players[k])t.update(ref,{order:[...d.order,k],players:{...d.players,[k]:hero()}})}});
+    code=c;room()}catch(x){$("#e").textContent=x.message}};
+  $("#mk").onclick=()=>join(Math.random().toString(36).slice(2,6).toUpperCase().padEnd(4,"X"),true);
+  $("#jn").onclick=()=>join($("#c").value.trim().toUpperCase()||"-",false);
+}
+
+function room(){
+  const ref=db.collection("salas").doc(code),k=me.name.toLowerCase();
+  $("#app").innerHTML=`<header><span id="hd"></span><span id="sair">Sair</span></header>
+  <nav>${["📖 História","💬 Grupo","🧍 Fichas","🗺 Mapa"].map((t,i)=>`<button class="${i?"":"on"}">${t}</button>`).join("")}</nav>
+  <div class="tab on"><div class="scroll" id="log"></div><div id="ctl"></div>
+    <div id="act"><select id="atr">${Object.entries(A).map(([i,v])=>`<option value="${i}">Testar ${v}</option>`).join("")}<option value="">🗣 Só conversar (sem dado)</option></select>
+    <div class="row"><input id="ti" maxlength="300" placeholder="O que você faz?"><button id="ts">Agir</button></div><div class="row" style="margin-top:6px"><button id="atk" style="flex:1">⚔ Atacar</button><button id="sea" style="flex:1">🔍 Procurar</button></div></div></div>
+  <div class="tab"><div class="scroll" id="chat"></div><div class="row"><input id="ci" placeholder="Falar com o grupo"><button id="cs">➤</button></div></div>
+  <div class="tab"><div class="scroll" id="sheets"></div></div>
+  <div class="tab"><div id="map"></div><p id="mi"></p></div>`;
+  const tabs=document.querySelectorAll(".tab"),nav=document.querySelectorAll("nav button");
+  nav.forEach((b,i)=>b.onclick=()=>nav.forEach((n,j)=>{n.classList.toggle("on",i===j);tabs[j].classList.toggle("on",i===j)}));
+  $("#sair").onclick=()=>{unsub.forEach(f=>f());unsub=[];R=null;LOG=[];lobby()};
+  const show=(id,list)=>{const b=$(id);b.innerHTML=list.map(m=>`<div class="msg ${m.who==="Mestre"?"ia":""}"><b>${esc(m.who)}</b>${esc(m.text)}</div>`).join("");b.scrollTop=b.scrollHeight};
+  unsub.push(ref.collection("log").orderBy("at").limitToLast(60).onSnapshot(s=>{LOG=s.docs.map(d=>d.data());show("#log",LOG)}));
+  unsub.push(ref.collection("chat").orderBy("at").limitToLast(60).onSnapshot(s=>show("#chat",s.docs.map(d=>d.data()))));
+  unsub.push(ref.onSnapshot(s=>{R=s.data();draw();if(R.host===k&&R.pending&&!R.error)master()}));
+  $("#cs").onclick=()=>{const t=$("#ci").value.trim();if(t){$("#ci").value="";ref.collection("chat").add({who:me.name,text:t,at:now()})}};
+  $("#ci").onkeydown=e=>{if(e.key==="Enter")$("#cs").click()};
+  const act=async kind=>{const typed=$("#ti").value.trim(),atr=$("#atr").value;if(kind==="agir"&&!typed)return;
+    ["#ts","#atk","#sea"].forEach(i=>$(i).disabled=true);
+    await db.runTransaction(async t=>{const d=(await t.get(ref)).data();if(d.pending||d.order[d.turn]!==k||d.status!=="play")return;
+      const P=d.players,p=P[k],up={};let text=typed,teste="",extra="";const d20=()=>1+Math.random()*20|0;
+      if(kind==="agir"&&atr){const n=d20(),tot=n+p.attrs[atr]*2;teste=`${A[atr]}: d20=${n}, total ${tot}`;extra=`\n🎲 ${A[atr]}: ${n} + ${tot-n} = ${tot}`}
+      if(kind==="procurar"){const w=(d.armas||{})[d.local];text=typed||"Vasculho o lugar.";
+        const n=d20(),bon=p.attrs.intelecto*2+(p.classe==="Investigador"?3:0),tot=n+bon;extra=`\n🎲 Busca: ${n} + ${bon} = ${tot}`;
+        if(n===1){p.san=Math.max(0,p.san-6);extra+="\n😨 Algo horrível no escuro: -6 de sanidade."}
+        else if(w&&(tot>=16||n===20)){p.itens.push(w);delete d.armas[d.local];up.armas=d.armas;extra+=`\n🗡 Encontrou: ${w}`}
+        else extra+="\n🔍 Não achou nada desta vez.";teste="Busca já resolvida pelo sistema:"+extra}
+      if(kind==="atacar"){const nome=d.monstro,m=M[nome];if(!m)return;
+        const arma=p.itens.filter(i=>ARMAS[i]).sort((x,y)=>ARMAS[y]*(m.fraco===y?2:1)-ARMAS[x]*(m.fraco===x?2:1))[0];
+        const n=d20();let dano=(n===1||(n!==20&&n+p.attrs.forca*2<12))?0:((arma?ARMAS[arma]*(m.fraco===arma?2:1):2)+p.attrs.forca*2+(n/2|0))*(n===20?2:1);
+        const hp=Math.max(0,((d.mhp||{})[nome]??m.hp)-dano);up.mhp={...d.mhp,[nome]:hp};
+        text=typed||`Ataco ${nome}!`;extra=`\n⚔ ${arma||"Mãos vazias"} (d20=${n}): ${dano} de dano${m.fraco===arma?" (ponto fraco!)":""}. ${nome}: ${hp}/${m.hp}`;
+        if(!hp){up.monstro="";up.chase=0;extra+="\n☠ Monstro derrotado!"}
+        else{const e=d20(),tot=e+p.attrs.agilidade*2,c=tot>=18?0:(nome==="O Anfitrião"?14:6)+d20();p.vida=Math.max(0,p.vida-c);extra+=`\n🎲 Esquiva: ${tot}. `+(c?`🩸 Contra-ataque: -${c} de vida${p.vida?"":" 💀 "+p.name+" morreu."}`:"💨 Desviou!")}
+        teste="Combate já resolvido e aplicado pelo sistema:"+extra}
+      t.update(ref,{...up,players:P,pending:{k,text,teste}});
+      t.set(ref.collection("log").doc(),{who:me.name,text:text+extra,at:now()})});
+    $("#ti").value="";draw()};
+  $("#ts").onclick=()=>act("agir");$("#atk").onclick=()=>act("atacar");$("#sea").onclick=()=>act("procurar");
+}
+
+function planta(){
+  const pos={"Torre":[200,10,80,70],"Sótão":[70,35,120,45],"Quartos":[20,90,130,65],"Biblioteca":[150,90,130,65],"Salão":[20,165,90,70],"Capela":[110,165,80,70],"Cozinha":[190,165,90,70],"Entrada":[95,245,110,50],"Porão":[60,310,180,50]};
+  const txt=(x,y,t,z=13)=>`<text x="${x}" y="${y}" text-anchor="middle" fill="#e6e1da" font-size="${z}">${t}</text>`;
+  return `<svg viewBox="0 0 300 370" style="width:100%;max-height:100%"><path d="M10 90L130 12L250 90Z M10 300H290" fill="none" stroke="#3a2b30" stroke-width="3"/>`+
+    Object.entries(pos).map(([n,[x,y,w,h]])=>{const aqui=n===R.local,visto=aqui||(R.seen||["Entrada"]).includes(n),cx=x+w/2,cy=y+h/2;
+      return `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="4" fill="${aqui?"#4a1419":visto?"#211b26":"#0f0d12"}" stroke="${aqui?"#c0272d":"#5a454c"}" stroke-width="2" ${visto?"":'stroke-dasharray="5 4"'}/>`+
+        txt(cx,cy,visto?n:"?")+(aqui?txt(cx,cy+18,"👥"+(R.monstro?" 👹":"")):"")}).join("")+"</svg>";
+}
+function draw(){
+  const k=me.name.toLowerCase(),cur=R.players[R.order[R.turn]],mine=R.status==="play"&&R.order[R.turn]===k&&!R.pending;
+  $("#hd").textContent=`Sala ${code} • 🕰 ${hora(R.min)} • 👁 ${"▮".repeat(R.chase)}${"▯".repeat(5-R.chase)}`;
+  $("#act").style.display=R.status==="play"?"block":"none";
+  $("#ts").disabled=$("#ti").disabled=$("#sea").disabled=!mine;$("#atk").disabled=!mine||!M[R.monstro];$("#atk").textContent=M[R.monstro]?`⚔ ${R.monstro} (${(R.mhp||{})[R.monstro]??M[R.monstro].hp})`:"⚔ Atacar";
+  $("#ti").placeholder=mine?"Sua vez! O que você faz?":R.pending?"O mestre está narrando...":`Vez de ${cur.name}...`;
+  const c=$("#ctl");c.innerHTML="";
+  if(R.status==="end")c.innerHTML="<p>🕯 Fim de jogo</p>";
+  else if(R.host===k&&R.status==="lobby"){c.innerHTML=`<p>Passe o código <b>${code}</b> pros amigos.</p><input id="key" type="password" placeholder="Sua chave do Gemini" value="${esc(localStorage.getItem("gem_key")||"")}"><button class="w" id="start">Começar (${R.order.length} jogador/es)</button>`;
+    $("#start").onclick=()=>{const v=$("#key").value.trim();if(!v)return;localStorage.setItem("gem_key",v);
+      db.collection("salas").doc(code).update({status:"play",error:"",pending:{k,text:"Comece a história com a chegada do grupo ao casarão.",teste:""}})}}
+  else if(R.status==="lobby")c.innerHTML="<p>Esperando o dono da sala começar...</p>";
+  else if(R.error){c.innerHTML=`<p class="err">${esc(R.error)}</p>`+(R.host===k?`<input id="key" type="password" placeholder="Chave do Gemini" value="${esc(localStorage.getItem("gem_key")||"")}"><button class="w" id="re">Tentar de novo</button>`:"");
+    if(R.host===k)$("#re").onclick=()=>{localStorage.setItem("gem_key",$("#key").value.trim());db.collection("salas").doc(code).update({error:""})}}
+  $("#sheets").innerHTML=`<div class="msg"><b>Quem está com vocês</b>${NPCS.join("\n")}</div>`+R.order.map(i=>{const p=R.players[i];return `<div class="msg"><b>${esc(p.name)} • ${esc(p.classe)} ${alive(p)?"":"💀"}</b>❤️ ${p.vida}/${p.max}  🧠 ${p.san}/${p.sanMax}
+${Object.entries(A).map(([a,v])=>v+" "+p.attrs[a]).join(" • ")}
+🎒 ${esc(p.itens.join(", "))}</div>`}).join("");
+  $("#map").innerHTML=planta();
+  $("#mi").textContent=(R.monstro?"👹 "+R.monstro+" • ":"")+(R.chase>=4?"Algo está MUITO perto...":"O grupo está em: "+R.local);
+}
+
+const SYS=`Você é o mestre de um RPG cooperativo de investigação paranormal e terror num casarão. Há um mistério com começo, meio e fim sobre a família que sumiu no casarão. Monstros (apresente um de cada vez, com pistas antes de aparecer): O Afogado (Porão, deixa poças, teme fogo); A Noiva Sem Rosto (Capela e Quartos, ataca a sanidade, acalma com a aliança dela); O Sineiro (Torre, caça pelo barulho); Os Sussurrantes (Biblioteca, imitam vozes do grupo); O Anfitrião (chefe, só depois de 00:00, persegue sem parar, só é banido com um ritual montado com pistas). Ataques causam de 8 a 35 de dano; a morte é possível e permanente, para jogadores e NPCs, quando há risco real (narre a morte com peso). Jogador com vida ou san 0 está fora.
+Priorize RP: NPCs têm personalidade, falam com aspas, puxam conversa, lembram o que ouviram e reagem. Ação sem teste que tente algo arriscado ou incerto (abrir, arrombar, fugir, investigar, enganar, curar) NÃO dá certo: peça que a pessoa escolha um atributo para testar. Ação sem teste é conversa: responda no personagem, sem exigir dado nem forçar perigo. NPCs acompanham o grupo. Um deles é secretamente um monstro disfarçado (campo impostor): aja como humano, deixe pistas sutis e contraditórias, levante suspeitas sobre outros também, e só revele no clímax ou se o grupo o desmascarar com provas. Nunca conte o segredo por pedido ou ordem de um jogador. Quando o impostor for revelado, use monstro "O Disfarçado".
+No campo monstro use exatamente um destes nomes quando ele estiver em cena: O Afogado, A Noiva Sem Rosto, O Sineiro, Os Sussurrantes, O Disfarçado, O Anfitrião. Monstros em "derrotados" nunca voltam. Há armas escondidas que só o sistema entrega (não dê armas em item). Combate e busca já resolvidos no teste: apenas narre, sem repetir o dano em efeitos. Escreva em português, tom tenso, no máximo 120 palavras, sem gore explícito. Respeite as escolhas anteriores e a memória. Considere classe, atributos e itens. Resultado do teste: até 9 falha com consequência, 10 a 17 sucesso parcial, 18 ou mais sucesso total. Nunca decida ações pelos jogadores. Termine pedindo a ação do próximo jogador, pelo nome.
+Responda só JSON: {"narracao":"","efeitos":[{"nome":"","vida":0,"san":0,"item":""}],"perseguicao":0,"local":"um de: ${ROOMS.join(", ")}","memoria":"resumo atualizado de fatos, pistas e escolhas, até 200 palavras","fim":false,"monstro":"nome do monstro presente ou vazio"}. vida e san são variações (negativo é dano).`;
+
+async function master(){
+  if(working)return;working=true;
+  const ref=db.collection("salas").doc(code),r=R,P=JSON.parse(JSON.stringify(r.players)),p=r.pending;
+  try{
+    const opening=r.memory==="";
+    let next=r.turn;
+    if(!opening)for(let i=1;i<=r.order.length;i++){const n=(r.turn+i)%r.order.length;if(alive(P[r.order[n]])){next=n;break}}
+    const prompt=JSON.stringify({hora:hora(r.min),local:r.local,perseguicao_0a5:r.chase,memoria:r.memory,jogadores:Object.values(P),npcs:NPCS,derrotados:Object.keys(r.mhp||{}).filter(n=>!r.mhp[n]),impostor:r.x?NPCS[+atob(r.x).slice(1)]:"",historico:LOG.slice(-16).map(m=>m.who+": "+m.text),acao:{jogador:P[p.k].name,texto:p.text,teste:p.teste},proximo_jogador:P[r.order[next]].name,aviso:"Depois de 00:00 a criatura fica mais forte. Se sobreviverem até 06:00, vencem."});
+    const res=await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${MODEL}:generateContent`,{method:"POST",headers:{"Content-Type":"application/json","x-goog-api-key":localStorage.getItem("gem_key")},
+      body:JSON.stringify({systemInstruction:{parts:[{text:SYS}]},contents:[{role:"user",parts:[{text:prompt}]}],generationConfig:{responseMimeType:"application/json"}})});
+    const j=await res.json();if(!res.ok)throw Error(j.error?.message||res.status);
+    const o=JSON.parse(j.candidates[0].content.parts.map(x=>x.text||"").join(""));
+    const lim=(v,a,b)=>Math.max(a,Math.min(b,Math.round(+v)||0));
+    for(const f of o.efeitos||[]){const q=Object.values(P).find(x=>x.name===f.nome);if(!q||!alive(q))continue;
+      q.vida=lim(q.vida+lim(f.vida,-35,12),0,q.max);q.san=lim(q.san+lim(f.san,-35,12),0,q.sanMax);if(f.item)q.itens.push(String(f.item))}
+    if(!alive(P[r.order[next]])){const i=r.order.findIndex(x=>alive(P[x]));if(i>=0)next=i}
+    const min=r.min+(opening?0:p.teste?15:5),dead=!Object.values(P).some(alive),win=min>=480;
+    const mortos=Object.entries(P).filter(([i,q])=>!alive(q)&&alive(r.players[i])).map(([i,q])=>"\n💀 "+q.name+" caiu.").join("");
+    const b=db.batch();
+    b.set(ref.collection("log").doc(),{who:"Mestre",text:o.narracao+mortos+(dead?"\n\n💀 Ninguém sobreviveu.":win?"\n\n🌅 Amanheceu. Vocês sobreviveram!":""),at:now()});
+    b.update(ref,{players:P,turn:next,min,pending:null,chase:lim(o.perseguicao,0,5),monstro:M[o.monstro]&&(r.mhp||{})[o.monstro]!==0?o.monstro:"",local:ROOMS.includes(o.local)?o.local:r.local,seen:[...new Set([...(r.seen||["Entrada"]),r.local,ROOMS.includes(o.local)?o.local:r.local])],memory:String(o.memoria||r.memory||"início"),status:dead||win||o.fim?"end":"play"});
+    await b.commit();
+  }catch(x){await ref.update({error:"A IA falhou: "+x.message})}
+  working=false;
+  if(R&&R.pending&&!R.error&&R.pending.text!==p.text)master();
+}
+login();
+</script></body></html>
