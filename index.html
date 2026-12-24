@@ -29,7 +29,7 @@ nav button{flex:1;background:none;color:#888;border-radius:0}nav button.on{color
 <script>
 firebase.initializeApp({apiKey:"AIzaSyDCGCqJq9uwflCWMV5u8s3HQHLDo0byd2E",authDomain:"rpgdosamigos-e8602.firebaseapp.com",projectId:"rpgdosamigos-e8602",appId:"1:956740783435:web:493311cb06e587f3c3ecce"});
 const db=firebase.firestore(), now=()=>firebase.firestore.FieldValue.serverTimestamp();
-const MODEL="gemini-flash-latest";
+const MODELS=["gemini-flash-latest","gemini-flash-lite-latest"];
 const A={forca:"Força",agilidade:"Agilidade",presenca:"Presença",vigor:"Vigor",intelecto:"Intelecto"};
 const CL={Investigador:"acha pistas e detalhes",Ocultista:"entende rituais e entidades",Combatente:"luta e protege o grupo",Médico:"cura e acalma os outros"};
 const NPCS=["Dona Célia, a caseira, gentil e evasiva","Tomás, fotógrafo nervoso que grava tudo","Irmã Beatriz, freira calma que conhece a família","Seu Arlindo, velho jardineiro mal-humorado"];
@@ -168,9 +168,15 @@ async function master(){
     let next=r.turn;
     if(!opening)for(let i=1;i<=r.order.length;i++){const n=(r.turn+i)%r.order.length;if(alive(P[r.order[n]])){next=n;break}}
     const prompt=JSON.stringify({hora:hora(r.min),local:r.local,perseguicao_0a5:r.chase,memoria:r.memory,jogadores:Object.values(P),npcs:NPCS,derrotados:Object.keys(r.mhp||{}).filter(n=>!r.mhp[n]),impostor:r.x?NPCS[+atob(r.x).slice(1)]:"",historico:LOG.slice(-16).map(m=>m.who+": "+m.text),acao:{jogador:P[p.k].name,texto:p.text,teste:p.teste},proximo_jogador:P[r.order[next]].name,aviso:"Depois de 00:00 a criatura fica mais forte. Se sobreviverem até 06:00, vencem."});
-    const res=await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${MODEL}:generateContent`,{method:"POST",headers:{"Content-Type":"application/json","x-goog-api-key":localStorage.getItem("gem_key")},
-      body:JSON.stringify({systemInstruction:{parts:[{text:SYS}]},contents:[{role:"user",parts:[{text:prompt}]}],generationConfig:{responseMimeType:"application/json"}})});
-    const j=await res.json();if(!res.ok)throw Error(j.error?.message||res.status);
+    let j,res;
+    for(let i=0;i<4;i++){
+      res=await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${MODELS[i%2]}:generateContent`,{method:"POST",headers:{"Content-Type":"application/json","x-goog-api-key":localStorage.getItem("gem_key")},
+        body:JSON.stringify({systemInstruction:{parts:[{text:SYS}]},contents:[{role:"user",parts:[{text:prompt}]}],generationConfig:{responseMimeType:"application/json"}})});
+      j=await res.json();
+      if(res.ok||![429,500,503].includes(res.status))break;
+      await new Promise(ok=>setTimeout(ok,3000*(i+1)));
+    }
+    if(!res.ok)throw Error(j.error?.message||res.status);
     const o=JSON.parse(j.candidates[0].content.parts.map(x=>x.text||"").join(""));
     const lim=(v,a,b)=>Math.max(a,Math.min(b,Math.round(+v)||0));
     for(const f of o.efeitos||[]){const q=Object.values(P).find(x=>x.name===f.nome);if(!q||!alive(q))continue;
